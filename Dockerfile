@@ -6,7 +6,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o /app/api ./cmd/api
 RUN CGO_ENABLED=0 GOOS=linux go build -o /app/migrate ./database/cmd
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk --no-cache add ca-certificates curl
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 WORKDIR /app
