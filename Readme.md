@@ -43,6 +43,18 @@ docker compose up --build
 - **PostgreSQL:** `localhost:5432`
 - **Redis:** `localhost:6379`
 
+The `migrate` init container automatically runs DB migrations and seeds before the API starts. Toggle via env vars or run manually:
+
+```sh
+# Skip seeding or migrations on startup
+RUN_SEED=false docker compose up --build
+RUN_MIGRATIONS=false RUN_SEED=false docker compose up
+
+# Run migrations manually (up / down)
+docker compose run --rm --entrypoint ./migrate migrate -migrate up
+docker compose run --rm --entrypoint ./migrate migrate -migrate down
+```
+
 Stop services:
 
 ```sh

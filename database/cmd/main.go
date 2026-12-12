@@ -34,21 +34,24 @@ func main() {
 		log.Fatal("DATABASE_URL environment variable is not set")
 	}
 
+	ran := false
 	if *migrateAction != "" {
 		if err := runMigrate(dsn, *migrateAction, *forceVersion, root); err != nil {
 			log.Fatalf("migration failed: %v", err)
 		}
-		return
+		ran = true
 	}
 
 	if *seed {
 		if err := runSeed(dsn); err != nil {
 			log.Fatalf("seed failed: %v", err)
 		}
-		return
+		ran = true
 	}
 
-	log.Println("no action specified, exiting")
+	if !ran {
+		log.Println("no action specified, exiting")
+	}
 }
 
 func runSeed(dsn string) error {
