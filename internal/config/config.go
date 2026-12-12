@@ -82,8 +82,8 @@ func Load() *Config {
 		RateLimitForgotPassMax: getEnvInt("RATE_LIMIT_FORGOT_PASSWORD_MAX", 5),
 		RateLimitOTPMax:        getEnvInt("RATE_LIMIT_OTP_MAX", 5),
 		BaseURL:                strings.TrimRight(getEnv("BASE_URL", "http://localhost:8080"), "/"),
-		RunMigrations:          getEnvBool("RUN_MIGRATIONS", getEnvBool("MIGRATION_RUN", true)),
-		RunSeed:                getEnvBool("RUN_SEED", getEnvBool("MIGRATION_RUN", true)),
+		RunMigrations:          getEnvBool("RUN_MIGRATIONS", true),
+		RunSeed:                getEnvBool("RUN_SEED", true),
 		SwaggerEnabled:         getEnvBool("SWAGGER_ENABLED", !strings.EqualFold(appEnv, "production")),
 	}
 }

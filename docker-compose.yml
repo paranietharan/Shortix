@@ -104,7 +104,6 @@ services:
       - JWT_SECRET=${JWT_SECRET:-1b54ca0bb8017a3a639ad20632bf2b8b99b71f63}
       - BASE_URL=${BASE_URL:-http://localhost:8080}
       - SWAGGER_ENABLED=${SWAGGER_ENABLED:-true}
-      - MIGRATION_RUN=false
       - RUN_MIGRATIONS=false
       - RUN_SEED=false
       - BCRYPT_COST=${BCRYPT_COST:-12}
