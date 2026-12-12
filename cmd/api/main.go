@@ -2,8 +2,9 @@ package main
 
 import (
 	"context"
-	"log"
+	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -22,40 +23,48 @@ import (
 )
 
 func main() {
-	cfg := config.Load()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", "error", err)
+		os.Exit(1)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	db, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
-		log.Fatalf("failed to connect database: %v", err)
+		logger.Error("failed to connect database", "error", err)
+		os.Exit(1)
 	}
 	defer db.Close()
 
 	if err := db.Ping(ctx); err != nil {
-		log.Fatalf("database ping failed: %v", err)
+		logger.Error("database ping failed", "error", err)
+		os.Exit(1)
 	}
 
 	if cfg.RunMigrations {
-		// Run Migrations
 		migrationRunner := runner.MigrationRunner{
 			SourceDir: "file://database/migrations",
 			DBURL:     cfg.DatabaseURL,
 		}
 		if err := migrationRunner.Up(); err != nil {
-			log.Fatalf("failed to run migrations: %v", err)
+			logger.Error("failed to run migrations", "error", err)
+			os.Exit(1)
 		}
 	} else {
 		logger.Info("skipping migrations as requested")
 	}
 
 	if cfg.RunSeed {
-		// Run Seeds
 		seedRunner := runner.NewSeedRunner(db, cfg)
 		if err := seedRunner.Run(ctx); err != nil {
-			log.Fatalf("failed to run seeds: %v", err)
+			logger.Error("failed to run seeds", "error", err)
+			os.Exit(1)
 		}
 	} else {
 		logger.Info("skipping seeds as requested")
@@ -69,14 +78,13 @@ func main() {
 	defer redisClient.Close()
 
 	if err := redisClient.Ping(ctx).Err(); err != nil {
-		log.Fatalf("redis ping failed: %v", err)
+		logger.Error("redis ping failed", "error", err)
+		os.Exit(1)
 	}
 
 	userRepo := repository.NewPostgresUserRepository(db)
 	sessionRepo := repository.NewPostgresSessionRepository(db)
 	otpRepo := repository.NewRedisOTPRepository(redisClient)
-
-	// URL Service Repositories
 	urlRepo := repository.NewURLRepository(db)
 	clickRepo := repository.NewClickRepository(db)
 	cacheRepo := repository.NewCacheRepository(redisClient)
@@ -84,19 +92,30 @@ func main() {
 	tokenManager := service.NewTokenManager(cfg.JWTSecret)
 	emailSender := service.NewSMTPSender(cfg, logger)
 	authService := service.NewAuthService(userRepo, sessionRepo, otpRepo, emailSender, tokenManager, cfg, logger)
+	urlService := service.NewURLService(urlRepo, clickRepo, cacheRepo, cfg.BaseURL, logger)
+
 	authHandler := handler.NewAuthHandler(authService)
-
-	// URL Service
-	urlService := service.NewURLService(urlRepo, clickRepo, cacheRepo, cfg.BaseURL)
 	urlHandler := handler.NewURLHandler(urlService)
-
+	healthHandler := handler.NewHealthHandler(db, redisClient, urlService)
 	authMW := middleware.NewAuthMiddleware(tokenManager, sessionRepo)
 
-	app := router.NewRouter(cfg, authHandler, urlHandler, authMW)
+	app := router.NewRouter(cfg, authHandler, urlHandler, healthHandler, authMW, redisClient, logger)
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           app,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 
 	serverErr := make(chan error, 1)
 	go func() {
-		serverErr <- app.Run(":" + cfg.Port)
+		logger.Info("starting HTTP server", "addr", srv.Addr, "env", cfg.AppEnv)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErr <- err
+		}
 	}()
 
 	shutdown := make(chan os.Signal, 1)
@@ -106,6 +125,19 @@ func main() {
 	case sig := <-shutdown:
 		logger.Info("shutdown signal received", "signal", sig.String())
 	case err := <-serverErr:
-		log.Fatalf("server stopped with error: %v", err)
+		logger.Error("server stopped unexpectedly", "error", err)
+		urlService.Close()
+		os.Exit(1)
 	}
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		logger.Error("graceful http shutdown failed", "error", err)
+	}
+
+	// Drain and flush any queued click analytics events before closing DB pool.
+	urlService.Close()
+	logger.Info("shutdown complete")
 }

@@ -1,43 +1,56 @@
 # Shortix
 
-A Go URL-shortening API with authenticated link management, custom aliases, expiring redirects, Redis caching and asynchronous click analytics. PostgreSQL stores users, links and click records; Mailpit supports local email verification flows.
+A URL shortener REST API built with Go (Gin), PostgreSQL, and Redis, featuring JWT authentication, custom aliases, link expiration, and click analytics.
 
-## Run locally
+## Environment Variables
+
+Copy the example file and update values (especially `JWT_SECRET` and seed credentials):
 
 ```sh
 cp .env.example .env
-# Edit .env before starting: choose your own JWT secret and seed credentials.
+```
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `APP_ENV` | `development` | Environment (`development` or `production`) |
+| `PORT` | `8080` | API server port |
+| `BASE_URL` | `http://localhost:8080` | Base URL used for generated short links |
+| `DATABASE_URL` | `postgres://postgres:password@db:5432/shortix?sslmode=disable` | PostgreSQL connection string (`localhost:5432` outside Docker) |
+| `REDIS_ADDR` | `redis:6379` | Redis address (`localhost:6379` outside Docker) |
+| `REDIS_PASSWORD` / `REDIS_DB` | `""` / `0` | Redis auth and DB index |
+| `SMTP_HOST` / `SMTP_PORT` | `mailpit` / `1025` | SMTP host/port (Mailpit in Docker) |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | `""` | SMTP credentials (optional) |
+| `SMTP_FROM_EMAIL` / `SMTP_FROM_NAME` | `no-reply@shortix.local` / `Shortix` | Sender email and name |
+| `JWT_SECRET` | — | Secret key for signing JWT access tokens |
+| `BCRYPT_COST` | `12` | Password hashing cost |
+| `ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL` | `15m` / `720h` | Auth token lifetimes |
+| `EMAIL_VERIFY_OTP_TTL` / `PASSWORD_RESET_OTP_TTL` / `PASSWORD_RESET_TEMP_TTL` | `10m` / `10m` / `15m` | OTP and reset token lifetimes |
+| `RATE_LIMIT_WINDOW` / `RATE_LIMIT_LOGIN_MAX` / `RATE_LIMIT_FORGOT_PASSWORD_MAX` / `RATE_LIMIT_OTP_MAX` | `1m` / `10` / `5` / `5` | Redis rate-limiting settings |
+| `RUN_MIGRATIONS` / `RUN_SEED` | `true` / `true` | Auto-run migrations and seeds on startup |
+| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | `admin@shortix.com` / `Admin@12345` | Initial admin seed credentials |
+| `SEED_USER_EMAIL` / `SEED_USER_PASSWORD` | `user@shortix.com` / `User@12345` | Initial user seed credentials |
+
+## Running with Docker
+
+```sh
 docker compose up --build
 ```
 
-The API listens on port 8080 by default; Mailpit is at http://localhost:8025. Compose configures migrations and development seeds on startup. Set `RUN_SEED=false` outside a disposable development setup. The sample database/Redis addresses target Compose service names; use localhost addresses if running the Go process directly.
+- **API:** `http://localhost:8080`
+- **Mailpit UI:** `http://localhost:8025`
+- **PostgreSQL:** `localhost:5432`
+- **Redis:** `localhost:6379`
 
-For native development, install Go 1.27.3, start the supporting services, update `.env`, and run `go run ./cmd/api`.
-
-## API overview
-
-| Route | Purpose |
-| --- | --- |
-| `POST /auth/signup` | Create an account |
-| `POST /auth/verify-email` | Verify the emailed code |
-| `POST /auth/login` | Obtain authentication tokens |
-| `POST /urls` | Create a shortened URL (authenticated) |
-| `GET /urls` | List your links (authenticated) |
-| `DELETE /urls/:id` | Delete an owned link |
-| `GET /urls/:id/analytics` | Read click analytics (authenticated) |
-| `GET /:short_code` | Redirect to the original URL |
-
-After signing in, create a link with your access token:
+Stop services:
 
 ```sh
-curl -X POST http://localhost:8080/urls \
-  -H "Authorization: Bearer $ACCESS_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"long_url":"https://example.com","custom_alias":"example-link"}'
+docker compose down
 ```
 
-## Tests and limitations
+## Running Locally (without Docker)
 
-Run `go test -race ./...`; the service regression tests need no external services. They cover database/cache redirects, click identity, expired/missing links, alias collisions and delete ownership/cache invalidation. CI runs the same command. These tests do not replace a full end-to-end authentication/database suite.
+Requires Go `1.27+`, PostgreSQL, and Redis running locally. Update `DATABASE_URL`, `REDIS_ADDR`, and `SMTP_HOST` in `.env` to use `localhost`, then run:
 
-Click events use a bounded in-memory queue: a full queue or process restart can lose analytics. This is a learning project, not a guarantee of durable analytics. JWT v4 migration and database/broker major upgrades should be separately tested.
+```sh
+go run ./cmd/api
+```

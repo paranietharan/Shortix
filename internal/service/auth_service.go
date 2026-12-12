@@ -256,13 +256,6 @@ func (s *AuthService) Refresh(ctx context.Context, req dto.RefreshRequest, meta 
 		return nil, apperrors.ErrUserInactive
 	}
 
-	if err := s.sessions.RevokeByRefreshHash(ctx, refreshHash); err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			s.logger.Error("revoke old refresh session failed", "error", err)
-			return nil, apperrors.InternalServerError()
-		}
-	}
-
 	now := s.now().UTC()
 	sessionID := uuid.NewString()
 	accessExpiresAt := now.Add(s.cfg.AccessTokenTTL)
@@ -291,8 +284,11 @@ func (s *AuthService) Refresh(ctx context.Context, req dto.RefreshRequest, meta 
 		UserAgent:        pointerOrNil(meta.UserAgent),
 		Device:           pointerOrNil(meta.Device),
 	}
-	if err := s.sessions.Create(ctx, newSession); err != nil {
-		s.logger.Error("create refreshed session failed", "error", err)
+	if err := s.sessions.Rotate(ctx, refreshHash, newSession); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperrors.ErrRefreshTokenInvalid
+		}
+		s.logger.Error("rotate refresh session failed", "error", err)
 		return nil, apperrors.InternalServerError()
 	}
 
@@ -808,7 +804,7 @@ func (s *AuthService) AdminListUsers(ctx context.Context, page, limit int) (*dto
 		return nil, apperrors.InternalServerError()
 	}
 
-	var userResponses []dto.UserResponse
+	userResponses := make([]dto.UserResponse, 0, len(users))
 	for _, u := range users {
 		userResponses = append(userResponses, toUserResponse(u))
 	}

@@ -14,6 +14,7 @@ import (
 type SessionRepository interface {
 	CreateWithLastLogin(ctx context.Context, session *model.Session, loginAt time.Time, ip, userAgent, device string) error
 	Create(ctx context.Context, session *model.Session) error
+	Rotate(ctx context.Context, oldRefreshHash string, newSession *model.Session) error
 	GetByRefreshHash(ctx context.Context, refreshHash string) (*model.Session, error)
 	GetByAccessHash(ctx context.Context, accessHash string) (*model.Session, error)
 	ListActiveByUser(ctx context.Context, userID string) ([]model.Session, error)
@@ -96,6 +97,54 @@ func (r *PostgresSessionRepository) Create(ctx context.Context, session *model.S
 		nilIfEmpty(ptrValue(session.UserAgent)),
 		nilIfEmpty(ptrValue(session.Device)),
 	).Scan(&session.CreatedAt, &session.UpdatedAt)
+}
+
+func (r *PostgresSessionRepository) Rotate(ctx context.Context, oldRefreshHash string, newSession *model.Session) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	revokeQuery := `
+		UPDATE sessions
+		SET is_revoked = TRUE,
+		    updated_at = NOW()
+		WHERE refresh_token_hash = $1
+		  AND is_revoked = FALSE
+		  AND refresh_expires_at > NOW()
+	`
+	cmd, err := tx.Exec(ctx, revokeQuery, oldRefreshHash)
+	if err != nil {
+		return err
+	}
+	if cmd.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+
+	insertQuery := `
+		INSERT INTO sessions (
+			id, user_id, access_token_hash, refresh_token_hash,
+			access_expires_at, refresh_expires_at, ip_address, user_agent, device, is_revoked
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7::inet, $8, $9, FALSE)
+		RETURNING created_at, updated_at
+	`
+	if err := tx.QueryRow(ctx, insertQuery,
+		newSession.ID,
+		newSession.UserID,
+		newSession.AccessTokenHash,
+		newSession.RefreshTokenHash,
+		newSession.AccessExpiresAt,
+		newSession.RefreshExpiresAt,
+		nilIfEmpty(ptrValue(newSession.IPAddress)),
+		nilIfEmpty(ptrValue(newSession.UserAgent)),
+		nilIfEmpty(ptrValue(newSession.Device)),
+	).Scan(&newSession.CreatedAt, &newSession.UpdatedAt); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
 }
 
 func (r *PostgresSessionRepository) GetByRefreshHash(ctx context.Context, refreshHash string) (*model.Session, error) {

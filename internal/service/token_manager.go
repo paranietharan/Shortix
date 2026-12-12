@@ -6,7 +6,7 @@ import (
 
 	"shortix-api/internal/model"
 
-	"github.com/golang-jwt/jwt/v4"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 type TokenManager struct {
@@ -18,6 +18,7 @@ func NewTokenManager(secret string) *TokenManager {
 }
 
 func (m *TokenManager) GenerateAccessToken(userID, role, sessionID string, expiresAt time.Time) (string, error) {
+	now := time.Now().UTC()
 	claims := model.AuthClaims{
 		UserID:    userID,
 		Role:      role,
@@ -25,8 +26,8 @@ func (m *TokenManager) GenerateAccessToken(userID, role, sessionID string, expir
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
-			IssuedAt:  jwt.NewNumericDate(time.Now().UTC()),
-			NotBefore: jwt.NewNumericDate(time.Now().UTC()),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
 		},
 	}
 
@@ -35,12 +36,14 @@ func (m *TokenManager) GenerateAccessToken(userID, role, sessionID string, expir
 }
 
 func (m *TokenManager) ParseAccessToken(tokenString string) (*model.AuthClaims, error) {
-	token, err := jwt.ParseWithClaims(tokenString, &model.AuthClaims{}, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-		}
-		return m.secret, nil
-	})
+	token, err := jwt.ParseWithClaims(
+		tokenString,
+		&model.AuthClaims{},
+		func(token *jwt.Token) (interface{}, error) {
+			return m.secret, nil
+		},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+	)
 	if err != nil {
 		return nil, err
 	}

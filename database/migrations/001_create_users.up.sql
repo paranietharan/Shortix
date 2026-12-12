@@ -1,5 +1,3 @@
--- Use pgcrypto for UUID generation. It is widely available on managed PostgreSQL
--- providers and avoids depending on uuid-ossp installation in restricted environments.
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 DO $$ BEGIN
@@ -7,9 +5,6 @@ DO $$ BEGIN
 EXCEPTION
     WHEN duplicate_object THEN NULL;
 END $$;
-
-ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'USER';
-ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'ADMIN';
 
 CREATE TABLE IF NOT EXISTS users (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -27,6 +22,8 @@ CREATE TABLE IF NOT EXISTS users (
     last_login_device TEXT NULL,
 
     -- optional profile fields
+    first_name TEXT NULL,
+    last_name TEXT NULL,
     profile_picture_url TEXT NULL,
     bio TEXT NULL,
     is_premium BOOLEAN NOT NULL DEFAULT FALSE,
@@ -42,10 +39,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email ON users (email);
 CREATE INDEX IF NOT EXISTS idx_users_active ON users (id) WHERE is_active = TRUE;
 CREATE INDEX IF NOT EXISTS idx_users_email_active ON users (email) WHERE is_active = TRUE;
 CREATE INDEX IF NOT EXISTS idx_users_last_login_at ON users (last_login_at DESC);
-
--- Backward-compat cleanup: remove legacy token tables from older schema versions.
-DROP TABLE IF EXISTS refresh_tokens;
-DROP TABLE IF EXISTS tokens;
 
 CREATE TABLE IF NOT EXISTS sessions (
     id UUID NOT NULL DEFAULT gen_random_uuid(),

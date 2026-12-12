@@ -3,6 +3,8 @@ package repository
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"shortix-api/internal/model"
@@ -175,22 +177,36 @@ func (r *PostgresUserRepository) UpdateEmail(ctx context.Context, userID, email 
 	return nil
 }
 
+var allowedUserUpdateColumns = map[string]bool{
+	"first_name":          true,
+	"last_name":           true,
+	"profile_picture_url": true,
+	"bio":                 true,
+	"phone_number":        true,
+}
+
 func (r *PostgresUserRepository) UpdatePartial(ctx context.Context, userID string, fields map[string]interface{}) error {
 	if len(fields) == 0 {
 		return nil
 	}
 
-	query := "UPDATE users SET "
-	args := []interface{}{}
+	var setClauses []string
+	args := make([]interface{}, 0, len(fields)+1)
 	argID := 1
 
 	for k, v := range fields {
-		query += k + " = $" + string(rune('0'+argID)) + ", "
+		if !allowedUserUpdateColumns[k] {
+			continue
+		}
+		setClauses = append(setClauses, k+" = $"+strconv.Itoa(argID))
 		args = append(args, v)
 		argID++
 	}
+	if len(setClauses) == 0 {
+		return nil
+	}
 
-	query += "updated_at = NOW() WHERE id = $" + string(rune('0'+argID))
+	query := "UPDATE users SET " + strings.Join(setClauses, ", ") + ", updated_at = NOW() WHERE id = $" + strconv.Itoa(argID)
 	args = append(args, userID)
 
 	cmd, err := r.db.Exec(ctx, query, args...)
