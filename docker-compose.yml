@@ -66,6 +66,7 @@ services:
       - SMTP_FROM_NAME=${SMTP_FROM_NAME:-Shortix}
       - JWT_SECRET=${JWT_SECRET:-1b54ca0bb8017a3a639ad20632bf2b8b99b71f63}
       - BASE_URL=${BASE_URL:-http://localhost:8080}
+      - SWAGGER_ENABLED=${SWAGGER_ENABLED:-true}
       - MIGRATION_RUN=${MIGRATION_RUN:-true}
       - RUN_MIGRATIONS=${RUN_MIGRATIONS:-true}
       - RUN_SEED=${RUN_SEED:-true}

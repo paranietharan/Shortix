@@ -42,16 +42,19 @@ type Config struct {
 	RateLimitOTPMax        int
 	BaseURL                string
 
-	RunMigrations bool
-	RunSeed       bool
+	RunMigrations  bool
+	RunSeed        bool
+	SwaggerEnabled bool
 }
 
 func Load() *Config {
 	// Best-effort load of local .env file for development.
 	_ = godotenv.Load()
 
+	appEnv := getEnv("APP_ENV", "development")
+
 	return &Config{
-		AppEnv:                 getEnv("APP_ENV", "development"),
+		AppEnv:                 appEnv,
 		Port:                   getEnv("PORT", "8080"),
 		DatabaseURL:            getEnv("DATABASE_URL", "postgres://postgres:root@localhost:5432/shortix?sslmode=disable"),
 		SeedAdminEmail:         getEnv("SEED_ADMIN_EMAIL", ""),
@@ -81,6 +84,7 @@ func Load() *Config {
 		BaseURL:                strings.TrimRight(getEnv("BASE_URL", "http://localhost:8080"), "/"),
 		RunMigrations:          getEnvBool("RUN_MIGRATIONS", getEnvBool("MIGRATION_RUN", true)),
 		RunSeed:                getEnvBool("RUN_SEED", getEnvBool("MIGRATION_RUN", true)),
+		SwaggerEnabled:         getEnvBool("SWAGGER_ENABLED", !strings.EqualFold(appEnv, "production")),
 	}
 }
 

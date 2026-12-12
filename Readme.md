@@ -27,6 +27,7 @@ cp .env.example .env
 | `EMAIL_VERIFY_OTP_TTL` / `PASSWORD_RESET_OTP_TTL` / `PASSWORD_RESET_TEMP_TTL` | `10m` / `10m` / `15m` | OTP and reset token lifetimes |
 | `RATE_LIMIT_WINDOW` / `RATE_LIMIT_LOGIN_MAX` / `RATE_LIMIT_FORGOT_PASSWORD_MAX` / `RATE_LIMIT_OTP_MAX` | `1m` / `10` / `5` / `5` | Redis rate-limiting settings |
 | `RUN_MIGRATIONS` / `RUN_SEED` | `true` / `true` | Auto-run migrations and seeds on startup |
+| `SWAGGER_ENABLED` | `true` (dev) / `false` (prod) | Enable interactive Swagger UI (`/swagger`) |
 | `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | `admin@shortix.com` / `Admin@12345` | Initial admin seed credentials |
 | `SEED_USER_EMAIL` / `SEED_USER_PASSWORD` | `user@shortix.com` / `User@12345` | Initial user seed credentials |
 
@@ -37,6 +38,7 @@ docker compose up --build
 ```
 
 - **API:** `http://localhost:8080`
+- **Swagger UI:** `http://localhost:8080/swagger/index.html` (OpenAPI spec at `/swagger/openapi.yaml`)
 - **Mailpit UI:** `http://localhost:8025`
 - **PostgreSQL:** `localhost:5432`
 - **Redis:** `localhost:6379`

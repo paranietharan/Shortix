@@ -31,7 +31,7 @@ const (
 
 var (
 	customAliasRegex = regexp.MustCompile(`^[a-zA-Z0-9-]+$`)
-	reservedAliases  = map[string]struct{}{
+	reservedAliases = map[string]struct{}{
 		"api":     {},
 		"auth":    {},
 		"urls":    {},
@@ -39,6 +39,8 @@ var (
 		"healthz": {},
 		"readyz":  {},
 		"metrics": {},
+		"swagger": {},
+		"docs":    {},
 	}
 )
 

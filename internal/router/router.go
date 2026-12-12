@@ -36,6 +36,14 @@ func NewRouter(
 	r.GET("/readyz", healthHandler.Readyz)
 	r.GET("/metrics", healthHandler.Metrics)
 
+	// Interactive API documentation (Swagger UI + OpenAPI 3.0.3 spec)
+	if cfg.SwaggerEnabled {
+		swaggerHandler := handler.NewSwaggerHandler()
+		r.GET("/swagger", swaggerHandler.RedirectToIndex)
+		r.GET("/docs", swaggerHandler.RedirectToIndex)
+		r.GET("/swagger/*filepath", swaggerHandler.Serve)
+	}
+
 	// Redirect critical path
 	r.GET("/:short_code", urlHandler.Redirect)
 
