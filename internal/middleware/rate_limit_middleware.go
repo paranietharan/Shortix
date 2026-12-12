@@ -1,68 +1,88 @@
 package middleware
 
 import (
-	"net/http"
+	"log/slog"
+	"math"
 	"strconv"
-	"sync"
 	"time"
 
 	apperrors "shortix-api/internal/errors"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
-type rateWindow struct {
-	count      int
-	windowEnds time.Time
-}
+// rateLimitScript atomically increments a fixed-window counter, sets its TTL on
+// the first request, and returns {current_count, pttl_ms}.
+var rateLimitScript = redis.NewScript(`
+local current = redis.call("INCR", KEYS[1])
+if current == 1 then
+    redis.call("PEXPIRE", KEYS[1], ARGV[1])
+end
+local ttl = redis.call("PTTL", KEYS[1])
+return {current, ttl}
+`)
 
 type RateLimiter struct {
-	mu      sync.Mutex
+	redis   *redis.Client
 	window  time.Duration
 	maxHits int
-	store   map[string]*rateWindow
+	logger  *slog.Logger
 }
 
-func NewRateLimiter(window time.Duration, maxHits int) *RateLimiter {
+func NewRateLimiter(redisClient *redis.Client, window time.Duration, maxHits int, logger *slog.Logger) *RateLimiter {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &RateLimiter{
+		redis:   redisClient,
 		window:  window,
 		maxHits: maxHits,
-		store:   make(map[string]*rateWindow),
+		logger:  logger,
 	}
 }
 
 func (r *RateLimiter) Middleware(keyPrefix string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		key := keyPrefix + ":" + c.ClientIP()
-		now := time.Now().UTC()
+	windowMS := r.window.Milliseconds()
+	if windowMS <= 0 {
+		windowMS = time.Minute.Milliseconds()
+	}
 
-		r.mu.Lock()
-		entry, exists := r.store[key]
-		if !exists || now.After(entry.windowEnds) {
-			r.store[key] = &rateWindow{count: 1, windowEnds: now.Add(r.window)}
-			r.mu.Unlock()
+	return func(c *gin.Context) {
+		if r.redis == nil || r.maxHits <= 0 {
 			c.Next()
 			return
 		}
 
-		if entry.count >= r.maxHits {
-			retryAfter := int(entry.windowEnds.Sub(now).Seconds())
-			if retryAfter < 1 {
-				retryAfter = 1
-			}
-			r.mu.Unlock()
-			c.Header("Retry-After", strconv.Itoa(retryAfter))
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
-				"error": gin.H{
-					"code":    apperrors.ErrTooManyRequests.Code,
-					"message": apperrors.ErrTooManyRequests.Message,
-				},
-			})
+		key := "ratelimit:" + keyPrefix + ":" + c.ClientIP()
+		res, err := rateLimitScript.Run(c.Request.Context(), r.redis, []string{key}, windowMS).Int64Slice()
+		if err != nil || len(res) < 2 {
+			// Fail open on transient Redis error so legitimate traffic is not blocked.
+			r.logger.Warn("rate limiter redis error; allowing request", "error", err, "key", key)
+			c.Next()
 			return
 		}
 
-		entry.count++
-		r.mu.Unlock()
+		count := int(res[0])
+		pttlMS := res[1]
+
+		remaining := r.maxHits - count
+		if remaining < 0 {
+			remaining = 0
+		}
+		c.Header("X-RateLimit-Limit", strconv.Itoa(r.maxHits))
+		c.Header("X-RateLimit-Remaining", strconv.Itoa(remaining))
+
+		if count > r.maxHits {
+			retryAfter := int(math.Ceil(float64(pttlMS) / 1000.0))
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			c.Header("Retry-After", strconv.Itoa(retryAfter))
+			apperrors.AbortError(c, apperrors.ErrTooManyRequests)
+			return
+		}
+
 		c.Next()
 	}
 }

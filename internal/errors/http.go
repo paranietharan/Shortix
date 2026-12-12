@@ -1,6 +1,10 @@
 package errors
 
-import stderrors "errors"
+import (
+	stderrors "errors"
+
+	"github.com/gin-gonic/gin"
+)
 
 func AsAppError(err error) *AppError {
 	if err == nil {
@@ -12,4 +16,24 @@ func AsAppError(err error) *AppError {
 		return appErr
 	}
 	return InternalServerError()
+}
+
+func WriteError(c *gin.Context, err error) {
+	appErr := AsAppError(err)
+	c.JSON(appErr.HTTPStatus, gin.H{
+		"error": gin.H{
+			"code":    appErr.Code,
+			"message": appErr.Message,
+		},
+	})
+}
+
+func AbortError(c *gin.Context, err error) {
+	appErr := AsAppError(err)
+	c.AbortWithStatusJSON(appErr.HTTPStatus, gin.H{
+		"error": gin.H{
+			"code":    appErr.Code,
+			"message": appErr.Message,
+		},
+	})
 }

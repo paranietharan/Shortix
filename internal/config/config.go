@@ -1,12 +1,16 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
 )
+
+const defaultJWTSecret = "change-this-in-production"
 
 type Config struct {
 	AppEnv                 string
@@ -35,18 +39,22 @@ type Config struct {
 	RateLimitWindow        time.Duration
 	RateLimitLoginMax      int
 	RateLimitForgotPassMax int
+	RateLimitOTPMax        int
 	BaseURL                string
 
-	RunMigrations bool
-	RunSeed       bool
+	RunMigrations  bool
+	RunSeed        bool
+	SwaggerEnabled bool
 }
 
 func Load() *Config {
 	// Best-effort load of local .env file for development.
 	_ = godotenv.Load()
 
+	appEnv := getEnv("APP_ENV", "development")
+
 	return &Config{
-		AppEnv:                 getEnv("APP_ENV", "development"),
+		AppEnv:                 appEnv,
 		Port:                   getEnv("PORT", "8080"),
 		DatabaseURL:            getEnv("DATABASE_URL", "postgres://postgres:root@localhost:5432/shortix?sslmode=disable"),
 		SeedAdminEmail:         getEnv("SEED_ADMIN_EMAIL", ""),
@@ -62,7 +70,7 @@ func Load() *Config {
 		SMTPPassword:           getEnv("SMTP_PASSWORD", ""),
 		SMTPFromEmail:          getEnv("SMTP_FROM_EMAIL", ""),
 		SMTPFromName:           getEnv("SMTP_FROM_NAME", "Shortix"),
-		JWTSecret:              getEnv("JWT_SECRET", "change-this-in-production"),
+		JWTSecret:              getEnv("JWT_SECRET", defaultJWTSecret),
 		AccessTokenTTL:         getEnvDuration("ACCESS_TOKEN_TTL", 15*time.Minute),
 		RefreshTokenTTL:        getEnvDuration("REFRESH_TOKEN_TTL", 30*24*time.Hour),
 		EmailVerifyOTPTTL:      getEnvDuration("EMAIL_VERIFY_OTP_TTL", 10*time.Minute),
@@ -72,10 +80,31 @@ func Load() *Config {
 		RateLimitWindow:        getEnvDuration("RATE_LIMIT_WINDOW", time.Minute),
 		RateLimitLoginMax:      getEnvInt("RATE_LIMIT_LOGIN_MAX", 10),
 		RateLimitForgotPassMax: getEnvInt("RATE_LIMIT_FORGOT_PASSWORD_MAX", 5),
-		BaseURL:                getEnv("BASE_URL", "http://localhost:8080"),
-		RunMigrations:          getEnvBool("RUN_MIGRATIONS", getEnvBool("MIGRATION_RUN", true)),
-		RunSeed:                getEnvBool("RUN_SEED", getEnvBool("MIGRATION_RUN", true)),
+		RateLimitOTPMax:        getEnvInt("RATE_LIMIT_OTP_MAX", 5),
+		BaseURL:                strings.TrimRight(getEnv("BASE_URL", "http://localhost:8080"), "/"),
+		RunMigrations:          getEnvBool("RUN_MIGRATIONS", true),
+		RunSeed:                getEnvBool("RUN_SEED", true),
+		SwaggerEnabled:         getEnvBool("SWAGGER_ENABLED", !strings.EqualFold(appEnv, "production")),
 	}
+}
+
+func (c *Config) Validate() error {
+	if strings.TrimSpace(c.DatabaseURL) == "" {
+		return fmt.Errorf("DATABASE_URL is required")
+	}
+	if strings.TrimSpace(c.RedisAddr) == "" {
+		return fmt.Errorf("REDIS_ADDR is required")
+	}
+	if strings.EqualFold(c.AppEnv, "production") {
+		secret := strings.TrimSpace(c.JWTSecret)
+		if secret == "" || secret == defaultJWTSecret || len(secret) < 32 {
+			return fmt.Errorf("JWT_SECRET must be at least 32 characters and non-default in production")
+		}
+		if c.RunSeed {
+			return fmt.Errorf("RUN_SEED must be false in production")
+		}
+	}
+	return nil
 }
 
 func getEnv(key, defaultValue string) string {

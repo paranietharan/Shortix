@@ -2,8 +2,10 @@ package seeds
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"shortix-api/internal/config"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
@@ -16,39 +18,44 @@ func NewUserSeed() Seed {
 }
 
 func (s *userSeed) Run(ctx context.Context, db *pgxpool.Pool, cfg *config.Config) error {
-	if cfg.SeedAdminEmail == "" || cfg.SeedAdminPassword == "" {
-		log.Println("skipping user seed: SEED_ADMIN_EMAIL or SEED_ADMIN_PASSWORD not set")
+	if err := upsertSeedUser(ctx, db, cfg.SeedAdminEmail, cfg.SeedAdminPassword, "ADMIN", cfg.BcryptCost); err != nil {
+		return fmt.Errorf("seed admin user: %w", err)
+	}
+	if err := upsertSeedUser(ctx, db, cfg.SeedUserEmail, cfg.SeedUserPassword, "USER", cfg.BcryptCost); err != nil {
+		return fmt.Errorf("seed regular user: %w", err)
+	}
+	return nil
+}
+
+func upsertSeedUser(ctx context.Context, db *pgxpool.Pool, email, password, role string, bcryptCost int) error {
+	email = strings.ToLower(strings.TrimSpace(email))
+	password = strings.TrimSpace(password)
+	if email == "" || password == "" {
+		log.Printf("skipping %s seed: email or password not set\n", role)
 		return nil
 	}
 
-	// Check if user already exists
-	var exists bool
-	err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)", cfg.SeedAdminEmail).Scan(&exists)
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 	if err != nil {
-		return err
+		return fmt.Errorf("hash password for %s: %w", email, err)
 	}
 
-	if exists {
-		log.Printf("user seed skipped: user %s already exists\n", cfg.SeedAdminEmail)
-		return nil
-	}
-
-	// Hash password
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(cfg.SeedAdminPassword), cfg.BcryptCost)
-	if err != nil {
-		return err
-	}
-
-	// Insert admin user
 	query := `
-		INSERT INTO users (email, password_hash, role, is_email_verified)
-		VALUES ($1, $2, 'ADMIN', TRUE)
+		INSERT INTO users (email, password_hash, role, is_active, is_email_verified, email_verified_at)
+		VALUES ($1, $2, $3, TRUE, TRUE, NOW())
+		ON CONFLICT (email)
+		DO UPDATE SET
+			password_hash = EXCLUDED.password_hash,
+			role = EXCLUDED.role,
+			is_active = TRUE,
+			is_email_verified = TRUE,
+			email_verified_at = COALESCE(users.email_verified_at, NOW()),
+			updated_at = NOW()
 	`
-	_, err = db.Exec(ctx, query, cfg.SeedAdminEmail, string(hashedPassword))
-	if err != nil {
+	if _, err := db.Exec(ctx, query, email, string(hashedPassword), role); err != nil {
 		return err
 	}
 
-	log.Printf("user seed executed: created user %s with ADMIN role\n", cfg.SeedAdminEmail)
+	log.Printf("user seed upserted %s (%s)\n", email, role)
 	return nil
 }

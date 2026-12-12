@@ -3,7 +3,6 @@ package middleware
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"net/http"
 	"strings"
 	"time"
 
@@ -27,28 +26,28 @@ func (m *AuthMiddleware) RequireAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rawToken, ok := extractBearerToken(c.GetHeader("Authorization"))
 		if !ok {
-			writeError(c, apperrors.ErrUnauthorized)
+			apperrors.AbortError(c, apperrors.ErrUnauthorized)
 			return
 		}
 
 		claims, err := m.tokens.ParseAccessToken(rawToken)
 		if err != nil {
-			writeError(c, apperrors.ErrUnauthorized)
+			apperrors.AbortError(c, apperrors.ErrUnauthorized)
 			return
 		}
 
 		session, err := m.sessions.GetByAccessHash(c.Request.Context(), hashToken(rawToken))
 		if err != nil {
-			writeError(c, apperrors.ErrUnauthorized)
+			apperrors.AbortError(c, apperrors.ErrUnauthorized)
 			return
 		}
 		if session.IsRevoked || time.Now().UTC().After(session.AccessExpiresAt) {
-			writeError(c, apperrors.ErrSessionRevoked)
+			apperrors.AbortError(c, apperrors.ErrSessionRevoked)
 			return
 		}
 
 		if claims.SessionID != session.ID {
-			writeError(c, apperrors.ErrUnauthorized)
+			apperrors.AbortError(c, apperrors.ErrUnauthorized)
 			return
 		}
 
@@ -60,28 +59,21 @@ func (m *AuthMiddleware) RequireAuth() gin.HandlerFunc {
 }
 
 func (m *AuthMiddleware) RequireRoles(roles ...string) gin.HandlerFunc {
+	allowed := make(map[string]struct{}, len(roles))
+	for _, role := range roles {
+		allowed[role] = struct{}{}
+	}
+
 	return func(c *gin.Context) {
 		userRole, ok := RoleFromContext(c)
 		if !ok {
-			writeError(c, apperrors.ErrForbidden)
-			c.Abort()
+			apperrors.AbortError(c, apperrors.ErrForbidden)
 			return
 		}
-
-		hasRole := false
-		for _, role := range roles {
-			if userRole == role {
-				hasRole = true
-				break
-			}
-		}
-
-		if !hasRole {
-			writeError(c, apperrors.ErrForbidden)
-			c.Abort()
+		if _, exists := allowed[userRole]; !exists {
+			apperrors.AbortError(c, apperrors.ErrForbidden)
 			return
 		}
-
 		c.Next()
 	}
 }
@@ -104,15 +96,6 @@ func extractBearerToken(header string) (string, bool) {
 func hashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
-}
-
-func writeError(c *gin.Context, appErr *apperrors.AppError) {
-	c.AbortWithStatusJSON(appErr.HTTPStatus, gin.H{
-		"error": gin.H{
-			"code":    appErr.Code,
-			"message": appErr.Message,
-		},
-	})
 }
 
 func UserIDFromContext(c *gin.Context) (string, bool) {
@@ -140,13 +123,4 @@ func RoleFromContext(c *gin.Context) (string, bool) {
 	}
 	role, ok := v.(string)
 	return role, ok
-}
-
-func AbortUnauthorized(c *gin.Context) {
-	c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-		"error": gin.H{
-			"code":    apperrors.ErrUnauthorized.Code,
-			"message": apperrors.ErrUnauthorized.Message,
-		},
-	})
 }

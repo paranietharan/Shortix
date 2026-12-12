@@ -353,12 +353,7 @@ func (h *AuthHandler) AdminListUsers(c *gin.Context) {
 }
 
 func (h *AuthHandler) writeError(c *gin.Context, appErr *apperrors.AppError) {
-	c.JSON(appErr.HTTPStatus, gin.H{
-		"error": gin.H{
-			"code":    appErr.Code,
-			"message": appErr.Message,
-		},
-	})
+	apperrors.WriteError(c, appErr)
 }
 
 func requestMetaFromContext(c *gin.Context) service.RequestMeta {

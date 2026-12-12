@@ -1,0 +1,1334 @@
+openapi: 3.0.3
+info:
+  title: Shortix API
+  version: 1.0.0
+  description: |
+    Production-ready URL shortener REST API built with Go, Gin, PostgreSQL, and Redis.
+
+    ### Key Capabilities
+    - **Authentication & Sessions:** Email OTP verification, JWT (HS256) access tokens, atomic refresh-token rotation, multi-device session listing/revocation, and password reset/change flows.
+    - **URL Shortening & Redirects:** Base62 short codes, validated custom aliases, deduplication, expiration enforcement, and Redis cache-aside redirects (`302 Found`).
+    - **Click Analytics:** Non-blocking buffered ingestion with batched PostgreSQL `COPY` writes, daily trends, top referrers, and device breakdowns.
+    - **Protection & Observability:** Distributed Redis Lua rate limiting, request correlation (`X-Request-ID`), structured JSON logging, health/readiness probes, and Prometheus metrics.
+  license:
+    name: MIT
+
+servers:
+  - url: /
+    description: Current server
+  - url: http://localhost:8080
+    description: Local development server
+
+tags:
+  - name: Authentication
+    description: User registration, email verification, token issuance, atomic refresh rotation, session management, and password recovery.
+  - name: Users
+    description: Authenticated user profile management and OTP-verified email/password changes.
+  - name: URLs
+    description: Shortened link creation, listing, click analytics, and deletion.
+  - name: Redirect
+    description: Public critical-path redirect endpoint backed by Redis cache-aside.
+  - name: Admin
+    description: Role-restricted administrative user and link management (`ADMIN` role required).
+  - name: Operations
+    description: Kubernetes-compatible liveness/readiness probes and Prometheus metrics.
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT access token issued by `POST /api/v1/auth/login` or `POST /api/v1/auth/refresh`.
+
+  headers:
+    X-Request-ID:
+      description: Unique request correlation identifier echoed or generated per request.
+      schema:
+        type: string
+        format: uuid
+    X-RateLimit-Limit:
+      description: Maximum requests allowed in the current rate-limit window.
+      schema:
+        type: integer
+        example: 10
+    X-RateLimit-Remaining:
+      description: Remaining requests available in the current rate-limit window.
+      schema:
+        type: integer
+        example: 9
+    Retry-After:
+      description: Seconds to wait before retrying after a `429 Too Many Requests` response.
+      schema:
+        type: integer
+        example: 42
+
+  parameters:
+    PageParam:
+      name: page
+      in: query
+      description: 1-based page number.
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    URLsLimitParam:
+      name: limit
+      in: query
+      description: Maximum items per page.
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 10
+    UsersLimitParam:
+      name: limit
+      in: query
+      description: Maximum users per page.
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    ResourceUUIDParam:
+      name: id
+      in: path
+      required: true
+      description: Resource UUID.
+      schema:
+        type: string
+        format: uuid
+        example: 550e8400-e29b-41d4-a716-446655440000
+
+  schemas:
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          example: VALIDATION_FAILED
+        message:
+          type: string
+          example: validation failed
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorDetail"
+
+    MessageResponse:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+          example: operation completed successfully
+
+    SignupRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+          example: alice@example.com
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
+          example: StrongPass123!
+
+    VerifyEmailRequest:
+      type: object
+      required: [email, otp]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+          example: alice@example.com
+        otp:
+          type: string
+          pattern: "^[0-9]{6}$"
+          minLength: 6
+          maxLength: 6
+          example: "482910"
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+          example: user@shortix.com
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
+          example: User@12345
+
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          minLength: 32
+          example: dGhpcy1pcy1hLXNlY3VyZS1yZWZyZXNoLXRva2VuLXZhbHVl
+
+    LogoutRequest:
+      type: object
+      properties:
+        refresh_token:
+          type: string
+          minLength: 32
+          description: Optional refresh token to additionally revoke alongside the current session.
+
+    ForgotPasswordRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+          example: alice@example.com
+
+    ForgotPasswordVerifyOTPRequest:
+      type: object
+      required: [email, otp]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+          example: alice@example.com
+        otp:
+          type: string
+          pattern: "^[0-9]{6}$"
+          minLength: 6
+          maxLength: 6
+          example: "482910"
+
+    ForgotPasswordVerifyOTPResponse:
+      type: object
+      required: [temp_token]
+      properties:
+        temp_token:
+          type: string
+          description: Short-lived single-use token required to complete password reset.
+          example: YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU2Nzg5
+
+    ResetPasswordRequest:
+      type: object
+      required: [email, temp_token, new_password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+          example: alice@example.com
+        temp_token:
+          type: string
+          minLength: 32
+        new_password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
+          example: NewStrongPass456!
+
+    UserResponse:
+      type: object
+      required: [id, email, role, is_active, is_email_verified, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        first_name:
+          type: string
+          nullable: true
+          example: Alice
+        last_name:
+          type: string
+          nullable: true
+          example: Smith
+        profile_picture_url:
+          type: string
+          format: uri
+          nullable: true
+        bio:
+          type: string
+          nullable: true
+          example: Backend Software Engineer
+        phone_number:
+          type: string
+          nullable: true
+          example: "+14155550199"
+        role:
+          type: string
+          enum: [USER, ADMIN]
+        is_active:
+          type: boolean
+        is_email_verified:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        last_login_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    ListUsersResponse:
+      type: object
+      required: [users, total, page, limit]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserResponse"
+        total:
+          type: integer
+          example: 2
+        page:
+          type: integer
+          example: 1
+        limit:
+          type: integer
+          example: 20
+
+    AuthTokensResponse:
+      type: object
+      required: [access_token, refresh_token, user]
+      properties:
+        access_token:
+          type: string
+          description: Signed HS256 JWT access token.
+        refresh_token:
+          type: string
+          description: Opaque single-use refresh token.
+        user:
+          $ref: "#/components/schemas/UserResponse"
+
+    SessionResponse:
+      type: object
+      required: [id, created_at, access_expires_at, refresh_expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        device:
+          type: string
+          example: Chrome on macOS
+        ip:
+          type: string
+          example: 192.168.1.10
+        user_agent:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        access_expires_at:
+          type: string
+          format: date-time
+        refresh_expires_at:
+          type: string
+          format: date-time
+
+    SessionsResponse:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/SessionResponse"
+
+    UpdateProfileRequest:
+      type: object
+      properties:
+        first_name:
+          type: string
+          maxLength: 50
+          example: Alice
+        last_name:
+          type: string
+          maxLength: 50
+          example: Smith
+        profile_picture_url:
+          type: string
+          format: uri
+          example: https://cdn.example.com/avatars/alice.png
+        bio:
+          type: string
+          maxLength: 500
+          example: Go Backend Engineer
+        phone_number:
+          type: string
+          maxLength: 20
+          example: "+14155550199"
+
+    EmailChangeRequest:
+      type: object
+      required: [new_email]
+      properties:
+        new_email:
+          type: string
+          format: email
+          example: alice.new@example.com
+
+    PasswordChangeRequest:
+      type: object
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          type: string
+          format: password
+        new_password:
+          type: string
+          format: password
+          minLength: 8
+
+    VerifyOTPRequest:
+      type: object
+      required: [otp]
+      properties:
+        otp:
+          type: string
+          minLength: 6
+          maxLength: 6
+          example: "482910"
+
+    CreateURLRequest:
+      type: object
+      required: [long_url]
+      properties:
+        long_url:
+          type: string
+          format: uri
+          description: Target destination URL (must use `http` or `https` scheme).
+          example: https://example.com/articles/distributed-systems
+        custom_alias:
+          type: string
+          minLength: 4
+          maxLength: 32
+          pattern: "^[a-zA-Z0-9-]+$"
+          description: Optional custom alias (alphanumeric and hyphens only; reserved system paths disallowed).
+          example: my-custom-link
+        expires_at:
+          type: string
+          format: date-time
+          description: Optional future RFC3339 expiration timestamp. Defaults to 2 years from creation.
+          example: "2028-01-01T00:00:00Z"
+
+    CreateURLResponse:
+      type: object
+      required: [id, long_url, short_code, created_at, short_url]
+      properties:
+        id:
+          type: string
+          format: uuid
+        long_url:
+          type: string
+          format: uri
+        short_code:
+          type: string
+          example: my-custom-link
+        custom_alias:
+          type: string
+          nullable: true
+          example: my-custom-link
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        short_url:
+          type: string
+          format: uri
+          example: http://localhost:8080/my-custom-link
+
+    URLResponse:
+      type: object
+      required: [id, long_url, short_code, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        long_url:
+          type: string
+          format: uri
+        short_code:
+          type: string
+        custom_alias:
+          type: string
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    ListURLsResponse:
+      type: object
+      required: [urls, total, page, limit]
+      properties:
+        urls:
+          type: array
+          items:
+            $ref: "#/components/schemas/URLResponse"
+        total:
+          type: integer
+          format: int64
+          example: 12
+        page:
+          type: integer
+          example: 1
+        limit:
+          type: integer
+          example: 10
+
+    ClickPerDay:
+      type: object
+      required: [date, count]
+      properties:
+        date:
+          type: string
+          example: "2026-12-12"
+        count:
+          type: integer
+          format: int64
+          example: 42
+
+    ReferrerCount:
+      type: object
+      required: [referrer, count]
+      properties:
+        referrer:
+          type: string
+          example: Direct
+        count:
+          type: integer
+          format: int64
+          example: 30
+
+    DeviceCount:
+      type: object
+      required: [device, count]
+      properties:
+        device:
+          type: string
+          example: Chrome on macOS
+        count:
+          type: integer
+          format: int64
+          example: 25
+
+    AnalyticsResponse:
+      type: object
+      required: [total_clicks, clicks_per_day, top_referrers, device_breakdown]
+      properties:
+        total_clicks:
+          type: integer
+          format: int64
+          example: 42
+        clicks_per_day:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClickPerDay"
+        top_referrers:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReferrerCount"
+        device_breakdown:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeviceCount"
+
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          example: ok
+
+    ReadinessResponse:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        checks:
+          type: object
+          properties:
+            postgres:
+              type: string
+              enum: [ok, down]
+            redis:
+              type: string
+              enum: [ok, down]
+
+  responses:
+    BadRequest:
+      description: Validation or malformed request error.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: VALIDATION_FAILED
+              message: validation failed
+    Unauthorized:
+      description: Missing, invalid, expired, or revoked authentication credentials.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: UNAUTHORIZED
+              message: authorization required
+    Forbidden:
+      description: Authenticated caller lacks permission for this resource or action.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: FORBIDDEN
+              message: forbidden
+    NotFound:
+      description: Requested resource was not found.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: URL_NOT_FOUND
+              message: link not found
+    TooManyRequests:
+      description: Rate limit exceeded for this client IP.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/Retry-After"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/X-RateLimit-Limit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Remaining"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: TOO_MANY_REQUESTS
+              message: too many requests
+    InternalServerError:
+      description: Unexpected server error.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: INTERNAL_SERVER_ERROR
+              message: internal server error
+
+paths:
+  /healthz:
+    get:
+      tags: [Operations]
+      operationId: getHealthz
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /readyz:
+    get:
+      tags: [Operations]
+      operationId: getReadyz
+      summary: Readiness probe
+      description: Verifies active connectivity to both PostgreSQL and Redis.
+      responses:
+        "200":
+          description: Service dependencies are healthy.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+        "503":
+          description: One or more dependencies are unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+
+  /metrics:
+    get:
+      tags: [Operations]
+      operationId: getMetrics
+      summary: Prometheus metrics
+      description: Exposes redirect cache hit/miss and batched analytics flush/drop counters in Prometheus text format.
+      responses:
+        "200":
+          description: Prometheus exposition text payload.
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /{short_code}:
+    get:
+      tags: [Redirect]
+      operationId: redirectShortCode
+      summary: Redirect to target URL
+      description: Resolves a short code via Redis cache-aside with PostgreSQL fallback, records click analytics asynchronously, and responds with `302 Found`.
+      parameters:
+        - name: short_code
+          in: path
+          required: true
+          description: Generated short code or custom alias.
+          schema:
+            type: string
+            example: my-custom-link
+      responses:
+        "302":
+          description: Redirect to original long URL.
+          headers:
+            Location:
+              description: Destination long URL.
+              schema:
+                type: string
+                format: uri
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          description: Shortened link has expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: URL_EXPIRED
+                  message: link expired
+
+  /api/v1/auth/signup:
+    post:
+      tags: [Authentication]
+      operationId: signup
+      summary: Register a new user
+      description: Creates an unverified user account and dispatches a 6-digit email verification OTP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignupRequest"
+      responses:
+        "201":
+          description: Account created; OTP emailed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: An account with this email already exists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/auth/verify-email:
+    post:
+      tags: [Authentication]
+      operationId: verifyEmail
+      summary: Verify email address with OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyEmailRequest"
+      responses:
+        "200":
+          description: Email verified.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/login:
+    post:
+      tags: [Authentication]
+      operationId: login
+      summary: Authenticate and issue tokens
+      description: Validates credentials, creates a tracked session, sends a login alert email, and returns JWT access + refresh tokens.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Authenticated successfully.
+          headers:
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokensResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Account inactive or email not verified.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [Authentication]
+      operationId: refreshTokens
+      summary: Rotate refresh token
+      description: Atomically revokes the presented refresh token inside a database transaction and issues a new token pair.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "200":
+          description: New access and refresh tokens issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokensResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Authentication]
+      operationId: logout
+      summary: Log out current session
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogoutRequest"
+      responses:
+        "200":
+          description: Session revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/auth/sessions:
+    get:
+      tags: [Authentication]
+      operationId: listSessions
+      summary: List active sessions
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Active sessions for the authenticated user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/auth/sessions/{id}:
+    delete:
+      tags: [Authentication]
+      operationId: revokeSession
+      summary: Revoke a specific session
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceUUIDParam"
+      responses:
+        "200":
+          description: Session revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/auth/forgot-password:
+    post:
+      tags: [Authentication]
+      operationId: forgotPassword
+      summary: Request password reset OTP
+      description: Always returns a generic success message to prevent account enumeration.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForgotPasswordRequest"
+      responses:
+        "200":
+          description: OTP sent if account exists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/forgot-password/verify-otp:
+    post:
+      tags: [Authentication]
+      operationId: verifyForgotPasswordOTP
+      summary: Verify password reset OTP
+      description: Exchanges a valid 6-digit password reset OTP for a short-lived temporary reset token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForgotPasswordVerifyOTPRequest"
+      responses:
+        "200":
+          description: Temporary reset token issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForgotPasswordVerifyOTPResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/forgot-password/reset:
+    post:
+      tags: [Authentication]
+      operationId: resetPassword
+      summary: Complete password reset
+      description: Updates the user's password and revokes all active sessions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "200":
+          description: Password reset and all sessions revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/users/me:
+    get:
+      tags: [Users]
+      operationId: getProfile
+      summary: Get current user profile
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: User profile retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      tags: [Users]
+      operationId: updateProfile
+      summary: Update current user profile
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProfileRequest"
+      responses:
+        "200":
+          description: Profile updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/users/me/email/request:
+    post:
+      tags: [Users]
+      operationId: requestEmailChange
+      summary: Request email change OTP
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailChangeRequest"
+      responses:
+        "200":
+          description: Verification OTP sent to new email address.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: Email already in use.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/users/me/email/verify:
+    post:
+      tags: [Users]
+      operationId: verifyEmailChange
+      summary: Confirm email change with OTP
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyOTPRequest"
+      responses:
+        "200":
+          description: Email updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/users/me/password/request:
+    post:
+      tags: [Users]
+      operationId: requestPasswordChange
+      summary: Request password change OTP
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordChangeRequest"
+      responses:
+        "200":
+          description: Verification OTP sent to current email.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/users/me/password/verify:
+    post:
+      tags: [Users]
+      operationId: verifyPasswordChange
+      summary: Confirm password change with OTP
+      description: Updates the password and revokes all active sessions.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyOTPRequest"
+      responses:
+        "200":
+          description: Password updated and active sessions revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/urls:
+    post:
+      tags: [URLs]
+      operationId: createURL
+      summary: Create a shortened URL
+      description: Generates a Base62 short code or registers a validated custom alias. Deduplicates identical active long URLs per user when no custom alias is specified.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateURLRequest"
+      responses:
+        "201":
+          description: Shortened URL created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateURLResponse"
+        "200":
+          description: Existing active shortened URL returned (deduplicated).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateURLResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: Requested custom alias is already taken.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    get:
+      tags: [URLs]
+      operationId: listURLs
+      summary: List caller's shortened URLs
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/URLsLimitParam"
+      responses:
+        "200":
+          description: Paginated list of shortened URLs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListURLsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/urls/{id}/analytics:
+    get:
+      tags: [URLs]
+      operationId: getURLAnalytics
+      summary: Get click analytics for a URL
+      description: Returns total clicks, 30-day daily click histogram, top 5 referrers, and device breakdown for an owned URL.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceUUIDParam"
+      responses:
+        "200":
+          description: Analytics payload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/urls/{id}:
+    delete:
+      tags: [URLs]
+      operationId: deleteURL
+      summary: Delete a shortened URL
+      description: Deletes an owned URL (or any URL if `ADMIN`) and invalidates its Redis cache entry.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceUUIDParam"
+      responses:
+        "200":
+          description: URL deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      operationId: adminListUsers
+      summary: List all users (Admin)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/UsersLimitParam"
+      responses:
+        "200":
+          description: Paginated user directory.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListUsersResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/admin/users/{id}/deactivate:
+    patch:
+      tags: [Admin]
+      operationId: adminDeactivateUser
+      summary: Deactivate user (Admin)
+      description: Deactivates the target user and revokes all of their active sessions.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceUUIDParam"
+      responses:
+        "200":
+          description: User deactivated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/users/{id}:
+    delete:
+      tags: [Admin]
+      operationId: adminDeleteUser
+      summary: Soft-delete user (Admin)
+      description: Soft-deletes (deactivates) the target user and revokes all active sessions.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceUUIDParam"
+      responses:
+        "200":
+          description: User soft-deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/urls/{id}:
+    delete:
+      tags: [Admin]
+      operationId: adminDeleteURL
+      summary: Delete any URL (Admin)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceUUIDParam"
+      responses:
+        "200":
+          description: URL deleted by admin.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"

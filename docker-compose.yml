@@ -9,7 +9,7 @@ services:
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-shortix}" ]
       interval: 5s
@@ -41,7 +41,44 @@ services:
       timeout: 5s
       retries: 5
 
+  migrate:
+    image: shortix-api:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: shortix-migrate
+    restart: "no"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATABASE_URL=${DATABASE_URL:-postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@db:5432/${POSTGRES_DB:-shortix}?sslmode=disable}
+      - RUN_MIGRATIONS=${RUN_MIGRATIONS:-true}
+      - RUN_SEED=${RUN_SEED:-true}
+      - SEED_ADMIN_EMAIL=${SEED_ADMIN_EMAIL:-admin@shortix.com}
+      - SEED_ADMIN_PASSWORD=${SEED_ADMIN_PASSWORD:-Admin@12345}
+      - SEED_USER_EMAIL=${SEED_USER_EMAIL:-user@shortix.com}
+      - SEED_USER_PASSWORD=${SEED_USER_PASSWORD:-User@12345}
+      - BCRYPT_COST=${BCRYPT_COST:-12}
+    entrypoint: [ "/bin/sh", "-ec" ]
+    command:
+      - |
+        if [ "$${RUN_MIGRATIONS}" = "true" ] || [ "$${RUN_MIGRATIONS}" = "1" ]; then
+          ./migrate -migrate up
+        else
+          echo "Skipping migrations (RUN_MIGRATIONS=$${RUN_MIGRATIONS})"
+        fi
+        if [ "$${RUN_SEED}" = "true" ] || [ "$${RUN_SEED}" = "1" ]; then
+          ./migrate -seed
+        else
+          echo "Skipping seed (RUN_SEED=$${RUN_SEED})"
+        fi
+    depends_on:
+      db:
+        condition: service_healthy
+
   api:
+    image: shortix-api:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -66,14 +103,9 @@ services:
       - SMTP_FROM_NAME=${SMTP_FROM_NAME:-Shortix}
       - JWT_SECRET=${JWT_SECRET:-1b54ca0bb8017a3a639ad20632bf2b8b99b71f63}
       - BASE_URL=${BASE_URL:-http://localhost:8080}
-      - MIGRATION_RUN=${MIGRATION_RUN:-true}
-      - RUN_MIGRATIONS=${RUN_MIGRATIONS:-true}
-      - RUN_SEED=${RUN_SEED:-true}
-      - SEED_ADMIN_EMAIL=${SEED_ADMIN_EMAIL:-admin@shortix.com}
-      - SEED_ADMIN_PASSWORD=${SEED_ADMIN_PASSWORD:-Admin@12345}
-      - SEED_USER_EMAIL=${SEED_USER_EMAIL:-user@shortix.com}
-      - SEED_USER_PASSWORD=${SEED_USER_PASSWORD:-User@12345}
-
+      - SWAGGER_ENABLED=${SWAGGER_ENABLED:-true}
+      - RUN_MIGRATIONS=false
+      - RUN_SEED=false
       - BCRYPT_COST=${BCRYPT_COST:-12}
       - ACCESS_TOKEN_TTL=${ACCESS_TOKEN_TTL:-15m}
       - REFRESH_TOKEN_TTL=${REFRESH_TOKEN_TTL:-720h}
@@ -83,7 +115,15 @@ services:
       - RATE_LIMIT_WINDOW=${RATE_LIMIT_WINDOW:-1m}
       - RATE_LIMIT_LOGIN_MAX=${RATE_LIMIT_LOGIN_MAX:-10}
       - RATE_LIMIT_FORGOT_PASSWORD_MAX=${RATE_LIMIT_FORGOT_PASSWORD_MAX:-5}
+      - RATE_LIMIT_OTP_MAX=${RATE_LIMIT_OTP_MAX:-5}
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -fsS http://localhost:${PORT:-8080}/healthz || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
       redis:

@@ -20,3 +20,4 @@ CREATE TABLE IF NOT EXISTS clicks (
 
 CREATE INDEX IF NOT EXISTS ix_clicks_url_id ON clicks (url_id);
 CREATE INDEX IF NOT EXISTS ix_clicks_clicked_at ON clicks (clicked_at);
+CREATE INDEX IF NOT EXISTS ix_clicks_url_id_clicked_at ON clicks (url_id, clicked_at DESC);

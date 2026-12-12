@@ -1,14 +1,13 @@
 package handler
 
 import (
-	"errors"
-	"github.com/jackc/pgx/v5"
 	"net/http"
+
 	"shortix-api/internal/dto"
+	apperrors "shortix-api/internal/errors"
 	"shortix-api/internal/middleware"
 	"shortix-api/internal/model"
 	"shortix-api/internal/service"
-	"shortix-api/pkg/response"
 
 	"github.com/gin-gonic/gin"
 )
@@ -24,37 +23,34 @@ func NewURLHandler(urlService service.URLService) *URLHandler {
 }
 
 func (h *URLHandler) CreateURL(c *gin.Context) {
-	// Get userID from auth middleware
-	userID, exists := c.Get(middleware.ContextUserIDKey)
-	if !exists {
-		response.Error(c.Writer, http.StatusUnauthorized, "Unauthorized")
+	userID, ok := middleware.UserIDFromContext(c)
+	if !ok {
+		apperrors.WriteError(c, apperrors.ErrUnauthorized)
 		return
 	}
 
 	var req dto.CreateURLRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Error(c.Writer, http.StatusBadRequest, "Invalid request")
+		apperrors.WriteError(c, apperrors.ErrValidation)
 		return
 	}
 
-	res, isNew, err := h.urlService.CreateURL(c.Request.Context(), userID.(string), &req)
+	res, isNew, err := h.urlService.CreateURL(c.Request.Context(), userID, &req)
 	if err != nil {
-		response.Error(c.Writer, http.StatusInternalServerError, err.Error())
+		apperrors.WriteError(c, err)
 		return
 	}
 
-	message := "URL shortened successfully"
+	status := http.StatusCreated
 	if !isNew {
-		message = "URL already exists"
+		status = http.StatusOK
 	}
-
-	response.Success(c.Writer, http.StatusCreated, message, res)
+	c.JSON(status, res)
 }
 
 func (h *URLHandler) Redirect(c *gin.Context) {
 	shortCode := c.Param("short_code")
 
-	// Collect analytics data
 	clickData := &model.Click{
 		IPAddress: c.ClientIP(),
 		UserAgent: c.Request.UserAgent(),
@@ -64,103 +60,83 @@ func (h *URLHandler) Redirect(c *gin.Context) {
 
 	longURL, err := h.urlService.GetRedirectURL(c.Request.Context(), shortCode, clickData)
 	if err != nil {
-		// Handle errors (link not found, expired, etc.)
-		if err.Error() == "link not found" {
-			c.JSON(http.StatusNotFound, gin.H{"error": "Link not found"})
-			return
-		}
-		if err.Error() == "link expired" {
-			c.JSON(http.StatusGone, gin.H{"error": "Link expired"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
+		apperrors.WriteError(c, err)
 		return
 	}
 
-	// Use 302 for analytics accuracy (301 might be cached by browsers)
+	// Use 302 Found so browsers do not permanently cache redirects and bypass analytics.
 	c.Redirect(http.StatusFound, longURL)
 }
 
 func (h *URLHandler) GetAnalytics(c *gin.Context) {
+	userID, ok := middleware.UserIDFromContext(c)
+	if !ok {
+		apperrors.WriteError(c, apperrors.ErrUnauthorized)
+		return
+	}
+
 	urlID := c.Param("id")
-
-	res, err := h.urlService.GetAnalytics(c.Request.Context(), urlID, c.GetString(middleware.ContextUserIDKey))
-	if errors.Is(err, pgx.ErrNoRows) {
-		response.Error(c.Writer, http.StatusNotFound, "Link not found")
-		return
-	}
+	res, err := h.urlService.GetAnalytics(c.Request.Context(), urlID, userID)
 	if err != nil {
-		response.Error(c.Writer, http.StatusInternalServerError, "Failed to fetch analytics")
+		apperrors.WriteError(c, err)
 		return
 	}
 
-	response.Success(c.Writer, http.StatusOK, "Analytics fetched successfully", res)
+	c.JSON(http.StatusOK, res)
 }
 
 func (h *URLHandler) DeleteURL(c *gin.Context) {
+	userID, ok := middleware.UserIDFromContext(c)
+	if !ok {
+		apperrors.WriteError(c, apperrors.ErrUnauthorized)
+		return
+	}
+	role, _ := middleware.RoleFromContext(c)
 	urlID := c.Param("id")
-	userID, _ := c.Get(middleware.ContextUserIDKey)
-	role, _ := c.Get(middleware.ContextRoleKey)
 
-	err := h.urlService.DeleteURL(c.Request.Context(), urlID, userID.(string), role.(string))
-	if err != nil {
-		if err.Error() == "link not found" {
-			response.Error(c.Writer, http.StatusNotFound, err.Error())
-			return
-		}
-		if err.Error() == "permission denied" {
-			response.Error(c.Writer, http.StatusForbidden, err.Error())
-			return
-		}
-		response.Error(c.Writer, http.StatusInternalServerError, err.Error())
+	if err := h.urlService.DeleteURL(c.Request.Context(), urlID, userID, role); err != nil {
+		apperrors.WriteError(c, err)
 		return
 	}
 
-	response.Success(c.Writer, http.StatusOK, "URL deleted successfully", nil)
+	c.JSON(http.StatusOK, dto.MessageResponse{Message: "url deleted successfully"})
 }
 
 func (h *URLHandler) ListURLs(c *gin.Context) {
-	// Get userID from auth middleware
-	userID, exists := c.Get(middleware.ContextUserIDKey)
-	if !exists {
-		response.Error(c.Writer, http.StatusUnauthorized, "Unauthorized")
+	userID, ok := middleware.UserIDFromContext(c)
+	if !ok {
+		apperrors.WriteError(c, apperrors.ErrUnauthorized)
 		return
 	}
 
 	var query dto.PaginationQuery
 	if err := c.ShouldBindQuery(&query); err != nil {
-		response.Error(c.Writer, http.StatusBadRequest, "Invalid pagination parameters")
+		apperrors.WriteError(c, apperrors.ErrValidation)
 		return
 	}
 
-	res, err := h.urlService.ListURLs(c.Request.Context(), userID.(string), query.Page, query.Limit)
+	res, err := h.urlService.ListURLs(c.Request.Context(), userID, query.Page, query.Limit)
 	if err != nil {
-		response.Error(c.Writer, http.StatusInternalServerError, err.Error())
+		apperrors.WriteError(c, err)
 		return
 	}
 
-	response.Success(c.Writer, http.StatusOK, "URLs fetched successfully", res)
+	c.JSON(http.StatusOK, res)
 }
 
 func (h *URLHandler) AdminDeleteURL(c *gin.Context) {
+	userID, ok := middleware.UserIDFromContext(c)
+	if !ok {
+		apperrors.WriteError(c, apperrors.ErrUnauthorized)
+		return
+	}
+	role, _ := middleware.RoleFromContext(c)
 	urlID := c.Param("id")
 
-	userID, _ := c.Get(middleware.ContextUserIDKey)
-	role, _ := c.Get(middleware.ContextRoleKey)
-
-	err := h.urlService.DeleteURL(c.Request.Context(), urlID, userID.(string), role.(string))
-	if err != nil {
-		if err.Error() == "link not found" {
-			response.Error(c.Writer, http.StatusNotFound, err.Error())
-			return
-		}
-		if err.Error() == "permission denied" {
-			response.Error(c.Writer, http.StatusForbidden, err.Error())
-			return
-		}
-		response.Error(c.Writer, http.StatusInternalServerError, err.Error())
+	if err := h.urlService.DeleteURL(c.Request.Context(), urlID, userID, role); err != nil {
+		apperrors.WriteError(c, err)
 		return
 	}
 
-	response.Success(c.Writer, http.StatusOK, "URL deleted successfully by admin", nil)
+	c.JSON(http.StatusOK, dto.MessageResponse{Message: "url deleted successfully by admin"})
 }
