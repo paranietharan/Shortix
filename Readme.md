@@ -68,3 +68,13 @@ Requires Go `1.27+`, PostgreSQL, and Redis running locally. Update `DATABASE_URL
 ```sh
 go run ./cmd/api
 ```
+
+## API Documentation (Swagger)
+
+Interactive Swagger UI is enabled by default in development (`SWAGGER_ENABLED=true`, disabled by default in `production`):
+
+- **Swagger UI:** `http://localhost:8080/swagger` (or `/docs`)
+- **OpenAPI 3.0.3 Spec:** `http://localhost:8080/swagger/openapi.yaml`
+
+For protected endpoints, call `POST /api/v1/auth/login`, copy the `access_token`, click **Authorize** in Swagger UI, and paste the token.
+
